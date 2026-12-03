@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { type HostRequestGate } from './http.ts';
+import { SkillsShClient } from './skills-sh-client.ts';
 export declare const ROUTE_PREFIX = "/dsh-skills-manager";
 export interface WebRoute {
     kind: 'exact' | 'prefix';
@@ -14,6 +15,7 @@ export interface MountSkillsRoutesOptions {
     skillDir: string;
     version: string;
     requestGate?: HostRequestGate;
+    skillsClient?: SkillsShClient;
 }
 /** Register plugin HTTP routes on DSH's webServer and return a single disposer. */
 export declare function mountSkillsRoutes(options: MountSkillsRoutesOptions): () => void;
