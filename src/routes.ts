@@ -1,7 +1,15 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { HttpError, readJsonBody, refuseUnadmitted, sendJson, type HostRequestGate } from './http.ts'
 import { PathSafetyError } from './path-safety.ts'
-import type { HealthResponse, InstallSkillRequest, InstalledSkillsResponse } from './shared/types.ts'
+import type {
+  CheckUpdatesRequest,
+  CheckUpdatesResponse,
+  HealthResponse,
+  InstallSkillRequest,
+  InstalledSkillsResponse,
+  UninstallSkillRequest,
+  UpdateSkillRequest,
+} from './shared/types.ts'
 import { SkillStore, SkillStoreError } from './skill-store.ts'
 import { SkillsShClient, SkillsShError } from './skills-sh-client.ts'
 
@@ -156,6 +164,81 @@ export function mountSkillsRoutes(options: MountSkillsRoutesOptions): () => void
           sendJson(response, 200, result)
         } catch (error) {
           sendKnownError(response, error, 'Failed to install skill.')
+        }
+      },
+    }),
+    register({
+      kind: 'exact',
+      path: `${ROUTE_PREFIX}/check-updates`,
+      handler: async (request, response) => {
+        if (request.method !== 'POST') {
+          response.writeHead(405, { allow: 'POST' })
+          response.end()
+          return
+        }
+        try {
+          const body = await readJsonBody<Partial<CheckUpdatesRequest>>(request)
+          const localSkillName =
+            typeof body.localSkillName === 'string' && body.localSkillName.trim()
+              ? body.localSkillName.trim()
+              : undefined
+          const results = await skillStore.checkUpdates({ localSkillName })
+          const payload: CheckUpdatesResponse = { results }
+          sendJson(response, 200, payload)
+        } catch (error) {
+          sendKnownError(response, error, 'Failed to check updates.')
+        }
+      },
+    }),
+    register({
+      kind: 'exact',
+      path: `${ROUTE_PREFIX}/update`,
+      handler: async (request, response) => {
+        if (request.method !== 'POST') {
+          response.writeHead(405, { allow: 'POST' })
+          response.end()
+          return
+        }
+        try {
+          const body = await readJsonBody<Partial<UpdateSkillRequest>>(request)
+          if (typeof body.localSkillName !== 'string' || !body.localSkillName.trim()) {
+            throw new HttpError(400, 'Missing required field "localSkillName".', 'INVALID_REQUEST')
+          }
+          if (body.confirmed !== true) {
+            throw new HttpError(400, 'Explicit user confirmation is required before updating.', 'CONFIRMATION_REQUIRED')
+          }
+          const result = await skillStore.update(body.localSkillName.trim())
+          sendJson(response, 200, result)
+        } catch (error) {
+          sendKnownError(response, error, 'Failed to update skill.')
+        }
+      },
+    }),
+    register({
+      kind: 'exact',
+      path: `${ROUTE_PREFIX}/uninstall`,
+      handler: async (request, response) => {
+        if (request.method !== 'POST') {
+          response.writeHead(405, { allow: 'POST' })
+          response.end()
+          return
+        }
+        try {
+          const body = await readJsonBody<Partial<UninstallSkillRequest>>(request)
+          if (typeof body.localSkillName !== 'string' || !body.localSkillName.trim()) {
+            throw new HttpError(400, 'Missing required field "localSkillName".', 'INVALID_REQUEST')
+          }
+          if (body.confirmed !== true) {
+            throw new HttpError(
+              400,
+              'Explicit user confirmation is required before uninstalling.',
+              'CONFIRMATION_REQUIRED',
+            )
+          }
+          const result = await skillStore.uninstall(body.localSkillName.trim())
+          sendJson(response, 200, result)
+        } catch (error) {
+          sendKnownError(response, error, 'Failed to uninstall skill.')
         }
       },
     }),

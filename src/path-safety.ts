@@ -1,6 +1,7 @@
 import { lstat, realpath } from 'node:fs/promises'
 import { dirname, isAbsolute, posix, relative, resolve, sep } from 'node:path'
 import { STATE_DIR_NAME } from './paths.ts'
+import { isAbsentError } from './utils.ts'
 
 /** Mirrors @deepseek-ai/dsh-skill's exact kebab-case skill name grammar. */
 export const DSH_SKILL_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
@@ -90,11 +91,6 @@ export function resolveConfinedChild(rootDir: string, ...segments: string[]): st
     throw new PathSafetyError(`Resolved path "${target}" escapes Skill Directory "${resolvedRoot}".`)
   }
   return target
-}
-
-function isAbsentError(error: unknown): boolean {
-  const code = (error as { code?: unknown } | null)?.code
-  return code === 'ENOENT' || code === 'ENOTDIR'
 }
 
 /**

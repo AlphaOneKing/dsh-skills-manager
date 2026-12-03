@@ -16,8 +16,18 @@ import type {
   InstallSkillResponse,
   ManagedSkillRecord,
   ManagedSkillView,
+  SkillUpdateCheckResult,
+  UninstallSkillResponse,
+  UpdateSkillResponse,
 } from './shared/types.ts'
-import { SKILLS_SH_ORIGIN, SkillsShClient, normalizeCatalogId, type SnapshotFile } from './skills-sh-client.ts'
+import {
+  SKILLS_SH_ORIGIN,
+  SkillsShClient,
+  SkillsShError,
+  normalizeCatalogId,
+  type SnapshotFile,
+} from './skills-sh-client.ts'
+import { isAbsentError, mapConcurrent } from './utils.ts'
 
 export type SkillStoreErrorCode =
   | 'ALREADY_INSTALLED'
@@ -44,7 +54,7 @@ export class SkillStoreError extends Error {
   }
 }
 
-interface StateManifest {
+export interface StateManifest {
   version: 1
   skills: Record<string, ManagedSkillRecord>
 }
@@ -55,10 +65,7 @@ export interface SkillStoreOptions {
   now?: () => Date
 }
 
-function isAbsentError(error: unknown): boolean {
-  const code = (error as { code?: unknown } | null)?.code
-  return code === 'ENOENT' || code === 'ENOTDIR'
-}
+const UPDATE_CHECK_CONCURRENCY = 4
 
 export class SkillStore {
   readonly skillDir: string
@@ -194,7 +201,6 @@ export class SkillStore {
   ): Promise<void> {
     const hadExisting = await this.pathExistsRaw(targetDir)
     if (hadExisting) {
-      // Strictly reject symlinks or anything resolving outside skillDir BEFORE moving or overwriting.
       await assertRealPathConfined(this.skillDir, targetDir)
       await mkdir(dirname(backupDir), { recursive: true })
       await assertRealPathConfined(this.skillDir, backupDir)
@@ -205,7 +211,6 @@ export class SkillStore {
       await rename(stagedDir, targetDir)
       await commitManifest()
     } catch (error) {
-      // Roll back to previous directory if promotion or manifest persistence failed.
       await rm(targetDir, { recursive: true, force: true }).catch(() => {})
       if (hadExisting) {
         await rename(backupDir, targetDir).catch(() => {})
@@ -225,8 +230,6 @@ export class SkillStore {
 
     await this.ensureDirectories()
     const targetDir = resolveConfinedChild(this.skillDir, localSkillName)
-
-    // Always verify target containment BEFORE checking overwrite or mutating disk.
     await assertRealPathConfined(this.skillDir, targetDir)
 
     const manifest = await this.readManifest()
@@ -247,7 +250,6 @@ export class SkillStore {
       )
     }
 
-    // Download Snapshot strictly from Skills.sh before mutating any files.
     const snapshot = await this.skillsClient.fetchSnapshot(catalogId)
 
     const runId = randomUUID()
@@ -300,5 +302,150 @@ export class SkillStore {
       if (error instanceof PathSafetyError || error instanceof SkillStoreError) throw error
       throw error
     }
+  }
+
+  /** Compare one or all Managed Skills against upstream Skills.sh Content Hashes without mutating disk. */
+  async checkUpdates(options: { localSkillName?: string } = {}): Promise<SkillUpdateCheckResult[]> {
+    const manifest = await this.readManifest()
+    let targets: ManagedSkillRecord[]
+
+    if (options.localSkillName !== undefined) {
+      const safeName = assertValidLocalSkillName(options.localSkillName)
+      const record = manifest.skills[safeName]
+      if (!record) {
+        throw new SkillStoreError('NOT_FOUND', `Managed Skill "${safeName}" was not found.`, 404)
+      }
+      targets = [record]
+    } else {
+      targets = Object.values(manifest.skills).sort((a, b) => a.localSkillName.localeCompare(b.localSkillName))
+    }
+
+    return mapConcurrent(targets, UPDATE_CHECK_CONCURRENCY, async (record): Promise<SkillUpdateCheckResult> => {
+      const checkedAt = this.now().toISOString()
+      try {
+        const snapshot = await this.skillsClient.fetchSnapshot(record.catalogId)
+        if (snapshot.hash === record.installedHash) {
+          return {
+            localSkillName: record.localSkillName,
+            catalogId: record.catalogId,
+            status: 'up-to-date',
+            installedHash: record.installedHash,
+            remoteHash: snapshot.hash,
+            checkedAt,
+          }
+        }
+        return {
+          localSkillName: record.localSkillName,
+          catalogId: record.catalogId,
+          status: 'update-available',
+          installedHash: record.installedHash,
+          remoteHash: snapshot.hash,
+          checkedAt,
+        }
+      } catch (error) {
+        if (error instanceof SkillsShError && error.code === 'SOURCE_UNAVAILABLE') {
+          return {
+            localSkillName: record.localSkillName,
+            catalogId: record.catalogId,
+            status: 'source-unavailable',
+            installedHash: record.installedHash,
+            message: error.message,
+            checkedAt,
+          }
+        }
+        return {
+          localSkillName: record.localSkillName,
+          catalogId: record.catalogId,
+          status: 'check-failed',
+          installedHash: record.installedHash,
+          message: error instanceof Error ? error.message : 'Failed to check Skills.sh for updates.',
+          checkedAt,
+        }
+      }
+    })
+  }
+
+  /** Atomically update a Managed Skill using staging + backup-and-swap inside the Skill Directory. */
+  async update(localSkillName: string): Promise<UpdateSkillResponse> {
+    const safeName = assertValidLocalSkillName(localSkillName)
+    await this.ensureDirectories()
+
+    const manifest = await this.readManifest()
+    const existing = manifest.skills[safeName]
+    if (!existing) {
+      throw new SkillStoreError('NOT_FOUND', `Managed Skill "${safeName}" was not found.`, 404)
+    }
+
+    const targetDir = resolveConfinedChild(this.skillDir, safeName)
+    await assertRealPathConfined(this.skillDir, targetDir)
+
+    const snapshot = await this.skillsClient.fetchSnapshot(existing.catalogId)
+    const runId = randomUUID()
+    const stagingDir = resolveConfinedChild(this.stateDir, STAGING_DIR_NAME, runId)
+    const backupDir = resolveConfinedChild(this.stateDir, BACKUPS_DIR_NAME, runId)
+
+    try {
+      const { frontmatterNormalized, resolvedDescription } = await this.stageSnapshotFiles(stagingDir, snapshot.files, {
+        localSkillName: safeName,
+        fallbackDescription: existing.description,
+        catalogId: existing.catalogId,
+      })
+
+      const previousHash = existing.installedHash
+      const updatedRecord: ManagedSkillRecord = {
+        ...existing,
+        description: existing.description || resolvedDescription,
+        installedHash: snapshot.hash,
+        updatedAt: this.now().toISOString(),
+        frontmatterNormalized,
+      }
+      const nextManifest: StateManifest = {
+        version: 1,
+        skills: {
+          ...manifest.skills,
+          [safeName]: updatedRecord,
+        },
+      }
+
+      await this.swapStagedIntoTarget(stagingDir, targetDir, backupDir, () => this.writeManifest(nextManifest))
+
+      const view = await this.inspectManagedSkill(updatedRecord)
+      return {
+        skill: view,
+        updated: previousHash !== snapshot.hash,
+        previousHash,
+        nextHash: snapshot.hash,
+      }
+    } catch (error) {
+      await rm(stagingDir, { recursive: true, force: true }).catch(() => {})
+      if (error instanceof PathSafetyError || error instanceof SkillStoreError) throw error
+      throw error
+    }
+  }
+
+  /** Safely uninstall a Managed Skill after verifying ownership and strict Skill Directory containment. */
+  async uninstall(localSkillName: string): Promise<UninstallSkillResponse> {
+    const safeName = assertValidLocalSkillName(localSkillName)
+    await this.ensureDirectories()
+
+    const manifest = await this.readManifest()
+    const existing = manifest.skills[safeName]
+    if (!existing) {
+      throw new SkillStoreError('NOT_FOUND', `Managed Skill "${safeName}" is not managed by this plugin.`, 404)
+    }
+
+    const targetDir = resolveConfinedChild(this.skillDir, safeName)
+    // Reject symlinks or any path escaping skillDir BEFORE deleting anything.
+    await assertRealPathConfined(this.skillDir, targetDir)
+
+    if (await this.pathExistsRaw(targetDir)) {
+      await rm(targetDir, { recursive: true, force: true })
+    }
+
+    const nextSkills = { ...manifest.skills }
+    delete nextSkills[safeName]
+    await this.writeManifest({ version: 1, skills: nextSkills })
+
+    return { removed: true, localSkillName: safeName }
   }
 }

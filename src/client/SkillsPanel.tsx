@@ -2,11 +2,15 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react
 import type {
   ApiErrorResponse,
   CatalogSkill,
+  CheckUpdatesResponse,
   HealthResponse,
   InstallSkillResponse,
   InstalledSkillsResponse,
   ManagedSkillView,
   SearchResponse,
+  SkillUpdateCheckResult,
+  UninstallSkillResponse,
+  UpdateSkillResponse,
 } from '../shared/types.ts'
 import css from './SkillsPanel.module.css'
 
@@ -19,10 +23,10 @@ export interface SkillsPanelProps {
 
 type ActiveTab = 'browse' | 'installed'
 
-interface PendingOverwrite {
-  skill: CatalogSkill
-  message?: string
-}
+type ConfirmIntent =
+  | { kind: 'overwrite'; skill: CatalogSkill; message?: string }
+  | { kind: 'update'; skill: ManagedSkillView }
+  | { kind: 'uninstall'; skill: ManagedSkillView }
 
 const QUICK_QUERIES = ['react', 'typescript', 'testing', 'python', 'docker']
 
@@ -49,10 +53,13 @@ export function SkillsPanel({ t, apiBase = '/dsh-skills-manager' }: SkillsPanelP
   const [installedLoading, setInstalledLoading] = useState(false)
   const [installedError, setInstalledError] = useState<string | null>(null)
 
-  const [installingId, setInstallingId] = useState<string | null>(null)
+  const [updateChecks, setUpdateChecks] = useState<Record<string, SkillUpdateCheckResult>>({})
+  const [checkingAll, setCheckingAll] = useState(false)
+  const [busyKey, setBusyKey] = useState<string | null>(null)
+
   const [actionSuccess, setActionSuccess] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
-  const [pendingOverwrite, setPendingOverwrite] = useState<PendingOverwrite | null>(null)
+  const [confirmIntent, setConfirmIntent] = useState<ConfirmIntent | null>(null)
 
   const managedByCatalogId = useMemo(
     () => new Map(managedSkills.map((item) => [item.catalogId, item])),
@@ -105,6 +112,17 @@ export function SkillsPanel({ t, apiBase = '/dsh-skills-manager' }: SkillsPanelP
     void loadInstalled({ silentError: true })
   }, [loadHealth, loadInstalled])
 
+  useEffect(() => {
+    if (!confirmIntent) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && busyKey === null) {
+        setConfirmIntent(null)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [confirmIntent, busyKey])
+
   const runSearch = useCallback(
     async (rawQuery: string) => {
       const trimmed = rawQuery.trim()
@@ -145,7 +163,7 @@ export function SkillsPanel({ t, apiBase = '/dsh-skills-manager' }: SkillsPanelP
 
   const performInstall = useCallback(
     async (skill: CatalogSkill, overwrite: boolean) => {
-      setInstallingId(skill.catalogId)
+      setBusyKey(`install:${skill.catalogId}`)
       setActionError(null)
       setActionSuccess(null)
       try {
@@ -164,20 +182,151 @@ export function SkillsPanel({ t, apiBase = '/dsh-skills-manager' }: SkillsPanelP
         })
         const payload = (await response.json().catch(() => ({}))) as InstallSkillResponse & ApiErrorResponse
         if (response.status === 409 && payload.code === 'ALREADY_INSTALLED' && !overwrite) {
-          setPendingOverwrite({ skill, message: payload.error })
+          setConfirmIntent({ kind: 'overwrite', skill, message: payload.error })
           return
         }
         if (!response.ok) {
           setActionError(payload.error || t('installErrorFallback'))
           return
         }
-        setPendingOverwrite(null)
+        setConfirmIntent(null)
         setActionSuccess(`${t('installSuccessPrefix')}: ${payload.skill.localSkillName}`)
         await loadInstalled({ silentError: true })
       } catch {
         setActionError(t('installErrorFallback'))
       } finally {
-        setInstallingId(null)
+        setBusyKey(null)
+      }
+    },
+    [apiBase, loadInstalled, t],
+  )
+
+  const runCheckUpdates = useCallback(
+    async (localSkillName?: string) => {
+      setActionError(null)
+      setActionSuccess(null)
+      if (localSkillName) {
+        setBusyKey(`check:${localSkillName}`)
+      } else {
+        setCheckingAll(true)
+      }
+      try {
+        const response = await fetch(`${apiBase}/check-updates`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify(localSkillName ? { localSkillName } : {}),
+        })
+        const payload = (await response.json().catch(() => ({}))) as CheckUpdatesResponse & ApiErrorResponse
+        if (!response.ok) {
+          setActionError(payload.error || t('checkUpdatesErrorFallback'))
+          return
+        }
+        const results = Array.isArray(payload.results) ? payload.results : []
+        setUpdateChecks((prev) => {
+          const next = { ...prev }
+          for (const item of results) {
+            next[item.localSkillName] = item
+          }
+          return next
+        })
+      } catch {
+        setActionError(t('checkUpdatesErrorFallback'))
+      } finally {
+        setCheckingAll(false)
+        setBusyKey(null)
+      }
+    },
+    [apiBase, t],
+  )
+
+  const performUpdate = useCallback(
+    async (skill: ManagedSkillView) => {
+      setBusyKey(`update:${skill.localSkillName}`)
+      setActionError(null)
+      setActionSuccess(null)
+      try {
+        const response = await fetch(`${apiBase}/update`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({ localSkillName: skill.localSkillName, confirmed: true }),
+        })
+        const payload = (await response.json().catch(() => ({}))) as UpdateSkillResponse & ApiErrorResponse
+        if (!response.ok) {
+          if (payload.code === 'SOURCE_UNAVAILABLE') {
+            setUpdateChecks((prev) => ({
+              ...prev,
+              [skill.localSkillName]: {
+                localSkillName: skill.localSkillName,
+                catalogId: skill.catalogId,
+                status: 'source-unavailable',
+                installedHash: skill.installedHash,
+                message: payload.error,
+                checkedAt: new Date().toISOString(),
+              },
+            }))
+          }
+          setActionError(payload.error || t('updateErrorFallback'))
+          setConfirmIntent(null)
+          return
+        }
+        setConfirmIntent(null)
+        setUpdateChecks((prev) => ({
+          ...prev,
+          [skill.localSkillName]: {
+            localSkillName: skill.localSkillName,
+            catalogId: skill.catalogId,
+            status: 'up-to-date',
+            installedHash: payload.nextHash,
+            remoteHash: payload.nextHash,
+            checkedAt: new Date().toISOString(),
+          },
+        }))
+        setActionSuccess(
+          payload.updated
+            ? `${t('updateSuccessPrefix')}: ${skill.localSkillName}`
+            : `${t('alreadyUpToDatePrefix')}: ${skill.localSkillName}`,
+        )
+        await loadInstalled({ silentError: true })
+      } catch {
+        setActionError(t('updateErrorFallback'))
+        setConfirmIntent(null)
+      } finally {
+        setBusyKey(null)
+      }
+    },
+    [apiBase, loadInstalled, t],
+  )
+
+  const performUninstall = useCallback(
+    async (skill: ManagedSkillView) => {
+      setBusyKey(`uninstall:${skill.localSkillName}`)
+      setActionError(null)
+      setActionSuccess(null)
+      try {
+        const response = await fetch(`${apiBase}/uninstall`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({ localSkillName: skill.localSkillName, confirmed: true }),
+        })
+        const payload = (await response.json().catch(() => ({}))) as UninstallSkillResponse & ApiErrorResponse
+        if (!response.ok) {
+          setActionError(payload.error || t('uninstallErrorFallback'))
+          setConfirmIntent(null)
+          return
+        }
+        setConfirmIntent(null)
+        setUpdateChecks((prev) => {
+          const next = { ...prev }
+          delete next[skill.localSkillName]
+          return next
+        })
+        setActionSuccess(`${t('uninstallSuccessPrefix')}: ${skill.localSkillName}`)
+        await loadInstalled({ silentError: true })
+      } catch {
+        setActionError(t('uninstallErrorFallback'))
+        setConfirmIntent(null)
+      } finally {
+        setBusyKey(null)
       }
     },
     [apiBase, loadInstalled, t],
@@ -185,15 +334,40 @@ export function SkillsPanel({ t, apiBase = '/dsh-skills-manager' }: SkillsPanelP
 
   const handleInstallClick = (skill: CatalogSkill) => {
     if (managedByCatalogId.has(skill.catalogId)) {
-      setPendingOverwrite({ skill })
+      setConfirmIntent({ kind: 'overwrite', skill })
       return
     }
     void performInstall(skill, false)
   }
 
+  const handleConfirmExecute = () => {
+    if (!confirmIntent) return
+    if (confirmIntent.kind === 'overwrite') {
+      void performInstall(confirmIntent.skill, true)
+    } else if (confirmIntent.kind === 'update') {
+      void performUpdate(confirmIntent.skill)
+    } else {
+      void performUninstall(confirmIntent.skill)
+    }
+  }
+
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     void runSearch(query)
+  }
+
+  const renderUpdateBadge = (check: SkillUpdateCheckResult | undefined) => {
+    if (!check) return null
+    switch (check.status) {
+      case 'up-to-date':
+        return <span className={css.badgeSuccess}>{t('statusUpToDate')}</span>
+      case 'update-available':
+        return <span className={css.badgeInfo}>{t('statusUpdateAvailable')}</span>
+      case 'source-unavailable':
+        return <span className={css.badgeWarn}>{t('statusSourceUnavailable')}</span>
+      case 'check-failed':
+        return <span className={css.badgeError}>{t('statusCheckFailed')}</span>
+    }
   }
 
   return (
@@ -330,7 +504,7 @@ export function SkillsPanel({ t, apiBase = '/dsh-skills-manager' }: SkillsPanelP
             <div className={css.list}>
               {searchResults.map((skill) => {
                 const isManaged = managedByCatalogId.has(skill.catalogId)
-                const isBusy = installingId === skill.catalogId
+                const isBusy = busyKey === `install:${skill.catalogId}`
                 return (
                   <article key={skill.catalogId} className={css.skillCard}>
                     <div className={css.skillHead}>
@@ -381,14 +555,24 @@ export function SkillsPanel({ t, apiBase = '/dsh-skills-manager' }: SkillsPanelP
         <section role="tabpanel" className={css.list}>
           <div className={css.toolbar}>
             <span className={css.subtitle}>{t('tabInstalled')}</span>
-            <button
-              type="button"
-              className={css.secondaryButton}
-              disabled={installedLoading}
-              onClick={() => void loadInstalled()}
-            >
-              {t('refreshButton')}
-            </button>
+            <div className={css.toolbarActions}>
+              <button
+                type="button"
+                className={css.primaryButton}
+                disabled={checkingAll || installedLoading || managedSkills.length === 0}
+                onClick={() => void runCheckUpdates()}
+              >
+                {checkingAll ? t('checkingUpdatesButton') : t('checkUpdatesButton')}
+              </button>
+              <button
+                type="button"
+                className={css.secondaryButton}
+                disabled={installedLoading}
+                onClick={() => void loadInstalled()}
+              >
+                {t('refreshButton')}
+              </button>
+            </div>
           </div>
 
           {installedLoading && <div className={css.card}>{t('installedLoading')}</div>}
@@ -411,69 +595,129 @@ export function SkillsPanel({ t, apiBase = '/dsh-skills-manager' }: SkillsPanelP
 
           {!installedLoading && !installedError && managedSkills.length > 0 && (
             <div className={css.list}>
-              {managedSkills.map((skill) => (
-                <article key={skill.localSkillName} className={css.skillCard}>
-                  <div className={css.skillHead}>
-                    <div className={css.skillNameRow}>
-                      <h3 className={css.skillName}>{skill.name}</h3>
-                      {skill.discoverableByDsh ? (
-                        <span className={css.badgeSuccess}>{t('discoverableBadge')}</span>
-                      ) : (
-                        <span className={css.badgeWarn}>{t('notDiscoverableBadge')}</span>
-                      )}
-                      {skill.frontmatterNormalized && (
-                        <span className={css.badgeNeutral}>{t('normalizedNote')}</span>
-                      )}
+              {managedSkills.map((skill) => {
+                const check = updateChecks[skill.localSkillName]
+                const isChecking = checkingAll || busyKey === `check:${skill.localSkillName}`
+                const isUpdating = busyKey === `update:${skill.localSkillName}`
+                const isUninstalling = busyKey === `uninstall:${skill.localSkillName}`
+                const isAnyBusy = isChecking || isUpdating || isUninstalling
+                return (
+                  <article key={skill.localSkillName} className={css.skillCard}>
+                    <div className={css.skillHead}>
+                      <div className={css.skillNameRow}>
+                        <h3 className={css.skillName}>{skill.name}</h3>
+                        {skill.discoverableByDsh ? (
+                          <span className={css.badgeSuccess}>{t('discoverableBadge')}</span>
+                        ) : (
+                          <span className={css.badgeWarn}>{t('notDiscoverableBadge')}</span>
+                        )}
+                        {renderUpdateBadge(check)}
+                        {skill.frontmatterNormalized && (
+                          <span className={css.badgeNeutral}>{t('normalizedNote')}</span>
+                        )}
+                      </div>
+                      <div className={css.skillActions}>
+                        <button
+                          type="button"
+                          className={css.secondaryButton}
+                          disabled={isAnyBusy}
+                          onClick={() => void runCheckUpdates(skill.localSkillName)}
+                        >
+                          {isChecking ? t('checkingUpdatesButton') : t('checkOneButton')}
+                        </button>
+                        <button
+                          type="button"
+                          className={check?.status === 'update-available' ? css.primaryButton : css.secondaryButton}
+                          disabled={isAnyBusy || check?.status === 'source-unavailable'}
+                          onClick={() => setConfirmIntent({ kind: 'update', skill })}
+                        >
+                          {isUpdating ? t('updatingButton') : t('updateButton')}
+                        </button>
+                        <button
+                          type="button"
+                          className={css.dangerButton}
+                          disabled={isAnyBusy}
+                          onClick={() => setConfirmIntent({ kind: 'uninstall', skill })}
+                        >
+                          {isUninstalling ? t('uninstallingButton') : t('uninstallButton')}
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                  <p className={css.skillDesc}>{skill.description || t('noDescription')}</p>
-                  <div className={css.metaRow}>
-                    <span className={css.metaSource}>
-                      {t('localDirLabel')}: {skill.localSkillName}
-                    </span>
-                    <span className={css.metaSource}>{skill.source}</span>
-                    <span className={css.metaSource}>
-                      {t('hashLabel')}: {skill.installedHash.slice(0, 12)}
-                    </span>
-                    <a
-                      className={css.link}
-                      href={skill.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      {t('openOnSkillsSh')}
-                    </a>
-                  </div>
-                </article>
-              ))}
+                    <p className={css.skillDesc}>{skill.description || t('noDescription')}</p>
+                    {check?.message && <p className={css.statusDetail}>{check.message}</p>}
+                    <div className={css.metaRow}>
+                      <span className={css.metaSource}>
+                        {t('localDirLabel')}: {skill.localSkillName}
+                      </span>
+                      <span className={css.metaSource}>{skill.source}</span>
+                      <span className={css.metaSource}>
+                        {t('hashLabel')}: {skill.installedHash.slice(0, 12)}
+                      </span>
+                      <a
+                        className={css.link}
+                        href={skill.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {t('openOnSkillsSh')}
+                      </a>
+                    </div>
+                  </article>
+                )
+              })}
             </div>
           )}
         </section>
       )}
 
-      {pendingOverwrite && (
+      {confirmIntent && (
         <div className={css.dialogBackdrop}>
-          <div className={css.dialog} role="dialog" aria-modal="true" aria-labelledby="confirm-overwrite-title">
-            <h3 id="confirm-overwrite-title" className={css.dialogTitle}>
-              {t('overwriteConfirmTitle')}: {pendingOverwrite.skill.name}
+          <div className={css.dialog} role="dialog" aria-modal="true" aria-labelledby="confirm-action-title">
+            <h3 id="confirm-action-title" className={css.dialogTitle}>
+              {confirmIntent.kind === 'overwrite'
+                ? `${t('overwriteConfirmTitle')}: ${confirmIntent.skill.name}`
+                : confirmIntent.kind === 'update'
+                  ? `${t('updateConfirmTitle')}: ${confirmIntent.skill.name}`
+                  : `${t('uninstallConfirmTitle')}: ${confirmIntent.skill.name}`}
             </h3>
-            <p className={css.dialogBody}>{pendingOverwrite.message || t('overwriteConfirmBody')}</p>
+            <p className={css.dialogBody}>
+              {confirmIntent.kind === 'overwrite'
+                ? confirmIntent.message || t('overwriteConfirmBody')
+                : confirmIntent.kind === 'update'
+                  ? t('updateConfirmBody')
+                  : t('uninstallConfirmBody')}
+            </p>
+            <div className={css.dialogTarget}>
+              {confirmIntent.kind === 'overwrite'
+                ? confirmIntent.skill.catalogId
+                : `${health?.skillDir ? `${health.skillDir}/` : ''}${confirmIntent.skill.localSkillName}`}
+            </div>
             <div className={css.dialogActions}>
               <button
                 type="button"
                 className={css.secondaryButton}
-                disabled={installingId !== null}
-                onClick={() => setPendingOverwrite(null)}
+                disabled={busyKey !== null}
+                onClick={() => setConfirmIntent(null)}
               >
                 {t('cancelButton')}
               </button>
               <button
                 type="button"
-                className={css.primaryButton}
-                disabled={installingId !== null}
-                onClick={() => void performInstall(pendingOverwrite.skill, true)}
+                className={confirmIntent.kind === 'uninstall' ? css.dangerButton : css.primaryButton}
+                disabled={busyKey !== null}
+                onClick={handleConfirmExecute}
               >
-                {installingId !== null ? t('installingButton') : t('confirmOverwriteButton')}
+                {confirmIntent.kind === 'overwrite'
+                  ? busyKey !== null
+                    ? t('installingButton')
+                    : t('confirmOverwriteButton')
+                  : confirmIntent.kind === 'update'
+                    ? busyKey !== null
+                      ? t('updatingButton')
+                      : t('confirmUpdateButton')
+                    : busyKey !== null
+                      ? t('uninstallingButton')
+                      : t('confirmUninstallButton')}
               </button>
             </div>
           </div>
