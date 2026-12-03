@@ -1,5 +1,7 @@
 # dsh-skills-manager
 
+English | [中文](./README.zh.md)
+
 A [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) plugin that lets you search, browse, install, update, and uninstall [Skills.sh](https://www.skills.sh/) skills directly inside the DSH WebUI **Settings** dialog — without modifying DSH source code.
 
 ## Quick Install
