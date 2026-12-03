@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { CatalogSkill, SearchResponse, SourceAvailability } from './shared/types.ts'
+import { mapConcurrent } from './utils.ts'
 
 export const SKILLS_SH_ORIGIN = 'https://www.skills.sh'
 const DEFAULT_SEARCH_LIMIT = 15
@@ -143,26 +144,6 @@ export function extractDescriptionFromHtml(html: string): string {
     }
   }
   return ''
-}
-
-async function mapConcurrent<T, R>(
-  items: readonly T[],
-  limit: number,
-  worker: (item: T) => Promise<R>,
-): Promise<R[]> {
-  const results = new Array<R>(items.length)
-  let nextIndex = 0
-
-  async function runWorker(): Promise<void> {
-    while (nextIndex < items.length) {
-      const current = nextIndex++
-      results[current] = await worker(items[current]!)
-    }
-  }
-
-  const workers = Array.from({ length: Math.min(limit, items.length) }, () => runWorker())
-  await Promise.all(workers)
-  return results
 }
 
 export class SkillsShClient {

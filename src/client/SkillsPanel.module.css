@@ -165,6 +165,28 @@
   cursor: not-allowed;
 }
 
+.dangerButton {
+  appearance: none;
+  border: 1px solid var(--dsw-alias-state-error-primary, rgba(220, 38, 38, 0.45));
+  border-radius: 8px;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  background: var(--dsw-alias-state-error-secondary, rgba(220, 38, 38, 0.1));
+  color: var(--dsw-alias-state-error-primary, #dc2626);
+  white-space: nowrap;
+}
+
+.dangerButton:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover-danger, rgba(220, 38, 38, 0.18));
+}
+
+.dangerButton:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .quickRow {
   display: flex;
   align-items: center;
@@ -210,6 +232,7 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
+  flex-wrap: wrap;
 }
 
 .skillNameRow {
@@ -222,7 +245,8 @@
 .skillActions {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  flex-wrap: wrap;
   flex-shrink: 0;
 }
 
@@ -238,6 +262,12 @@
   font-size: 13px;
   line-height: 1.5;
   color: var(--dsw-alias-label-secondary, #59636e);
+}
+
+.statusDetail {
+  margin: 0;
+  font-size: 12px;
+  color: var(--dsw-alias-state-warn-label, #b45309);
 }
 
 .metaRow {
@@ -274,6 +304,17 @@
   color: var(--dsw-alias-state-success-primary, #15803d);
 }
 
+.badgeInfo {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  background: var(--dsw-alias-button-ghost-active-fill, rgba(37, 99, 235, 0.14));
+  color: var(--dsw-alias-brand-text, #2563eb);
+}
+
 .badgeWarn {
   display: inline-flex;
   align-items: center;
@@ -283,6 +324,17 @@
   font-weight: 500;
   background: var(--dsw-alias-state-warn-secondary, rgba(217, 119, 6, 0.14));
   color: var(--dsw-alias-state-warn-label, #b45309);
+}
+
+.badgeError {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  background: var(--dsw-alias-state-error-secondary, rgba(220, 38, 38, 0.12));
+  color: var(--dsw-alias-state-error-primary, #dc2626);
 }
 
 .badgeNeutral {
@@ -367,6 +419,13 @@
   flex-wrap: wrap;
 }
 
+.toolbarActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .dialogBackdrop {
   position: fixed;
   inset: 0;
@@ -403,6 +462,15 @@
   font-size: 13px;
   line-height: 1.5;
   color: var(--dsw-alias-label-secondary, #59636e);
+}
+
+.dialogTarget {
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--dsw-alias-bg-layer-2, rgba(127, 127, 127, 0.1));
+  font-family: var(--dsh-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  word-break: break-all;
 }
 
 .dialogActions {
