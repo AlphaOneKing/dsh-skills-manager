@@ -1,0 +1,31 @@
+export const en: Record<string, string> = {
+  nav: 'Skills.sh',
+  title: 'Skills.sh Skill Manager',
+  subtitle: 'Browse, install, update, and remove Skills.sh skills inside your DSH Skill Directory.',
+  tabBrowse: 'Browse Skills.sh',
+  tabInstalled: 'Installed',
+  skillDirLabel: 'Skill Directory',
+  loadingHealth: 'Connecting to DSH Skills Manager host...',
+  healthError: 'Unable to reach the DSH Skills Manager host service.',
+  retry: 'Retry',
+  browsePlaceholderTitle: 'Ready to search Skills.sh',
+  browsePlaceholderBody: 'Keyword search and skill cards will connect here in Slice 2.',
+  installedPlaceholderTitle: 'Managed Skills',
+  installedPlaceholderBody: 'Installed skills managed by this plugin will appear here in Slice 3.',
+}
+
+export const zh: Record<string, string> = {
+  nav: 'Skills.sh 技能',
+  title: 'Skills.sh 技能管理',
+  subtitle: '在 DSH 设置页直接浏览、安装、更新与卸载 Skills.sh 技能（所有变更严格限定在 DSH 技能目录内）。',
+  tabBrowse: '浏览 Skills.sh',
+  tabInstalled: '已安装技能',
+  skillDirLabel: 'DSH 技能目录',
+  loadingHealth: '正在连接技能管理插件服务...',
+  healthError: '无法连接技能管理插件后端服务，请重试。',
+  retry: '重试',
+  browsePlaceholderTitle: '已连接到 Skills.sh 技能管理宿主',
+  browsePlaceholderBody: '关键词搜索与技能浏览卡片将在 Slice 2 接入。',
+  installedPlaceholderTitle: '插件管理的本机技能',
+  installedPlaceholderBody: '通过本插件安装的技能列表将在 Slice 3 接入。',
+}
