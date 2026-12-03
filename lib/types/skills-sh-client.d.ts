@@ -8,6 +8,15 @@ export declare class SkillsShError extends Error {
         cause?: unknown;
     });
 }
+export interface SnapshotFile {
+    path: string;
+    contents: string;
+}
+export interface SkillSnapshot {
+    catalogId: string;
+    files: SnapshotFile[];
+    hash: string;
+}
 export interface SkillsShClientOptions {
     fetch?: typeof fetch;
     timeoutMs?: number;
@@ -25,6 +34,8 @@ export declare class SkillsShClient {
     search(query: string, options?: {
         limit?: number;
     }): Promise<SearchResponse>;
+    /** Download the complete Snapshot (files + upstream Content Hash) from Skills.sh exclusively. */
+    fetchSnapshot(rawCatalogId: string): Promise<SkillSnapshot>;
     private fetchDetailMetadata;
     private rememberDetail;
 }

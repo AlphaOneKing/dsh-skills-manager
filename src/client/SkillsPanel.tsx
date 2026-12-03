@@ -1,5 +1,13 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
-import type { ApiErrorResponse, CatalogSkill, HealthResponse, SearchResponse } from '../shared/types.ts'
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import type {
+  ApiErrorResponse,
+  CatalogSkill,
+  HealthResponse,
+  InstallSkillResponse,
+  InstalledSkillsResponse,
+  ManagedSkillView,
+  SearchResponse,
+} from '../shared/types.ts'
 import css from './SkillsPanel.module.css'
 
 export type TranslateFn = (key: string) => string
@@ -10,6 +18,11 @@ export interface SkillsPanelProps {
 }
 
 type ActiveTab = 'browse' | 'installed'
+
+interface PendingOverwrite {
+  skill: CatalogSkill
+  message?: string
+}
 
 const QUICK_QUERIES = ['react', 'typescript', 'testing', 'python', 'docker']
 
@@ -32,6 +45,20 @@ export function SkillsPanel({ t, apiBase = '/dsh-skills-manager' }: SkillsPanelP
   const [searchHint, setSearchHint] = useState<string | null>(null)
   const [searchError, setSearchError] = useState<string | null>(null)
 
+  const [managedSkills, setManagedSkills] = useState<ManagedSkillView[]>([])
+  const [installedLoading, setInstalledLoading] = useState(false)
+  const [installedError, setInstalledError] = useState<string | null>(null)
+
+  const [installingId, setInstallingId] = useState<string | null>(null)
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [pendingOverwrite, setPendingOverwrite] = useState<PendingOverwrite | null>(null)
+
+  const managedByCatalogId = useMemo(
+    () => new Map(managedSkills.map((item) => [item.catalogId, item])),
+    [managedSkills],
+  )
+
   const loadHealth = useCallback(async () => {
     setHealthLoading(true)
     setHealthError(null)
@@ -51,15 +78,40 @@ export function SkillsPanel({ t, apiBase = '/dsh-skills-manager' }: SkillsPanelP
     }
   }, [apiBase, t])
 
+  const loadInstalled = useCallback(
+    async (options?: { silentError?: boolean }) => {
+      setInstalledLoading(true)
+      if (!options?.silentError) setInstalledError(null)
+      try {
+        const response = await fetch(`${apiBase}/installed`, {
+          method: 'GET',
+          headers: { accept: 'application/json' },
+        })
+        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        const data = (await response.json()) as InstalledSkillsResponse
+        setManagedSkills(Array.isArray(data.skills) ? data.skills : [])
+        setInstalledError(null)
+      } catch {
+        if (!options?.silentError) setInstalledError(t('installedErrorFallback'))
+      } finally {
+        setInstalledLoading(false)
+      }
+    },
+    [apiBase, t],
+  )
+
   useEffect(() => {
     void loadHealth()
-  }, [loadHealth])
+    void loadInstalled({ silentError: true })
+  }, [loadHealth, loadInstalled])
 
   const runSearch = useCallback(
     async (rawQuery: string) => {
       const trimmed = rawQuery.trim()
       setSearchHint(null)
       setSearchError(null)
+      setActionError(null)
+      setActionSuccess(null)
       if (trimmed.length < 2) {
         setSearchHint(t('queryTooShort'))
         return
@@ -90,6 +142,54 @@ export function SkillsPanel({ t, apiBase = '/dsh-skills-manager' }: SkillsPanelP
     },
     [apiBase, t],
   )
+
+  const performInstall = useCallback(
+    async (skill: CatalogSkill, overwrite: boolean) => {
+      setInstallingId(skill.catalogId)
+      setActionError(null)
+      setActionSuccess(null)
+      try {
+        const response = await fetch(`${apiBase}/install`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({
+            catalogId: skill.catalogId,
+            name: skill.name,
+            description: skill.description,
+            source: skill.source,
+            installs: skill.installs,
+            url: skill.url,
+            overwrite,
+          }),
+        })
+        const payload = (await response.json().catch(() => ({}))) as InstallSkillResponse & ApiErrorResponse
+        if (response.status === 409 && payload.code === 'ALREADY_INSTALLED' && !overwrite) {
+          setPendingOverwrite({ skill, message: payload.error })
+          return
+        }
+        if (!response.ok) {
+          setActionError(payload.error || t('installErrorFallback'))
+          return
+        }
+        setPendingOverwrite(null)
+        setActionSuccess(`${t('installSuccessPrefix')}: ${payload.skill.localSkillName}`)
+        await loadInstalled({ silentError: true })
+      } catch {
+        setActionError(t('installErrorFallback'))
+      } finally {
+        setInstallingId(null)
+      }
+    },
+    [apiBase, loadInstalled, t],
+  )
+
+  const handleInstallClick = (skill: CatalogSkill) => {
+    if (managedByCatalogId.has(skill.catalogId)) {
+      setPendingOverwrite({ skill })
+      return
+    }
+    void performInstall(skill, false)
+  }
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -124,25 +224,43 @@ export function SkillsPanel({ t, apiBase = '/dsh-skills-manager' }: SkillsPanelP
       )}
 
       <div className={css.tabs} role="tablist" aria-label={t('title')}>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'browse'}
-          className={`${css.tab} ${activeTab === 'browse' ? css.tabActive : ''}`}
-          onClick={() => setActiveTab('browse')}
-        >
-          {t('tabBrowse')}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'installed'}
-          className={`${css.tab} ${activeTab === 'installed' ? css.tabActive : ''}`}
-          onClick={() => setActiveTab('installed')}
-        >
-          {t('tabInstalled')}
-        </button>
+        <div className={css.tabGroup}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'browse'}
+            className={`${css.tab} ${activeTab === 'browse' ? css.tabActive : ''}`}
+            onClick={() => setActiveTab('browse')}
+          >
+            {t('tabBrowse')}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'installed'}
+            className={`${css.tab} ${activeTab === 'installed' ? css.tabActive : ''}`}
+            onClick={() => {
+              setActiveTab('installed')
+              void loadInstalled()
+            }}
+          >
+            {t('tabInstalled')}
+            {managedSkills.length > 0 ? ` (${managedSkills.length})` : ''}
+          </button>
+        </div>
       </div>
+
+      {actionSuccess && (
+        <div className={css.bannerSuccess} role="status">
+          {actionSuccess}
+        </div>
+      )}
+
+      {actionError && (
+        <div className={css.errorBox} role="alert">
+          <span>{actionError}</span>
+        </div>
+      )}
 
       {activeTab === 'browse' ? (
         <section role="tabpanel" className={css.list}>
@@ -210,21 +328,112 @@ export function SkillsPanel({ t, apiBase = '/dsh-skills-manager' }: SkillsPanelP
 
           {!searching && !searchError && searchResults.length > 0 && (
             <div className={css.list}>
-              {searchResults.map((skill) => (
-                <article key={skill.catalogId} className={css.skillCard}>
+              {searchResults.map((skill) => {
+                const isManaged = managedByCatalogId.has(skill.catalogId)
+                const isBusy = installingId === skill.catalogId
+                return (
+                  <article key={skill.catalogId} className={css.skillCard}>
+                    <div className={css.skillHead}>
+                      <div className={css.skillNameRow}>
+                        <h3 className={css.skillName}>{skill.name}</h3>
+                        {isManaged && <span className={css.badgeSuccess}>{t('installedBadge')}</span>}
+                        {skill.sourceAvailability === 'unavailable' && (
+                          <span className={css.badgeWarn}>{t('sourceUnavailableBadge')}</span>
+                        )}
+                      </div>
+                      <div className={css.skillActions}>
+                        <button
+                          type="button"
+                          className={isManaged ? css.secondaryButton : css.primaryButton}
+                          disabled={isBusy}
+                          onClick={() => handleInstallClick(skill)}
+                        >
+                          {isBusy
+                            ? t('installingButton')
+                            : isManaged
+                              ? t('reinstallButton')
+                              : t('installButton')}
+                        </button>
+                      </div>
+                    </div>
+                    <p className={css.skillDesc}>{skill.description || t('noDescription')}</p>
+                    <div className={css.metaRow}>
+                      <span className={css.metaSource}>{skill.source}</span>
+                      <span>
+                        {formatInstalls(skill.installs)} {t('installsSuffix')}
+                      </span>
+                      <a
+                        className={css.link}
+                        href={skill.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {t('openOnSkillsSh')}
+                      </a>
+                    </div>
+                  </article>
+                )
+              })}
+            </div>
+          )}
+        </section>
+      ) : (
+        <section role="tabpanel" className={css.list}>
+          <div className={css.toolbar}>
+            <span className={css.subtitle}>{t('tabInstalled')}</span>
+            <button
+              type="button"
+              className={css.secondaryButton}
+              disabled={installedLoading}
+              onClick={() => void loadInstalled()}
+            >
+              {t('refreshButton')}
+            </button>
+          </div>
+
+          {installedLoading && <div className={css.card}>{t('installedLoading')}</div>}
+
+          {!installedLoading && installedError && (
+            <div className={css.errorBox} role="alert">
+              <span>{installedError}</span>
+              <button type="button" className={css.button} onClick={() => void loadInstalled()}>
+                {t('retry')}
+              </button>
+            </div>
+          )}
+
+          {!installedLoading && !installedError && managedSkills.length === 0 && (
+            <div className={css.card}>
+              <h3 className={css.cardTitle}>{t('installedEmptyTitle')}</h3>
+              <p className={css.cardBody}>{t('installedEmptyBody')}</p>
+            </div>
+          )}
+
+          {!installedLoading && !installedError && managedSkills.length > 0 && (
+            <div className={css.list}>
+              {managedSkills.map((skill) => (
+                <article key={skill.localSkillName} className={css.skillCard}>
                   <div className={css.skillHead}>
                     <div className={css.skillNameRow}>
                       <h3 className={css.skillName}>{skill.name}</h3>
-                      {skill.sourceAvailability === 'unavailable' && (
-                        <span className={css.badgeWarn}>{t('sourceUnavailableBadge')}</span>
+                      {skill.discoverableByDsh ? (
+                        <span className={css.badgeSuccess}>{t('discoverableBadge')}</span>
+                      ) : (
+                        <span className={css.badgeWarn}>{t('notDiscoverableBadge')}</span>
+                      )}
+                      {skill.frontmatterNormalized && (
+                        <span className={css.badgeNeutral}>{t('normalizedNote')}</span>
                       )}
                     </div>
                   </div>
                   <p className={css.skillDesc}>{skill.description || t('noDescription')}</p>
                   <div className={css.metaRow}>
+                    <span className={css.metaSource}>
+                      {t('localDirLabel')}: {skill.localSkillName}
+                    </span>
                     <span className={css.metaSource}>{skill.source}</span>
-                    <span>
-                      {formatInstalls(skill.installs)} {t('installsSuffix')}
+                    <span className={css.metaSource}>
+                      {t('hashLabel')}: {skill.installedHash.slice(0, 12)}
                     </span>
                     <a
                       className={css.link}
@@ -240,11 +449,35 @@ export function SkillsPanel({ t, apiBase = '/dsh-skills-manager' }: SkillsPanelP
             </div>
           )}
         </section>
-      ) : (
-        <section className={css.card} role="tabpanel">
-          <h3 className={css.cardTitle}>{t('installedPlaceholderTitle')}</h3>
-          <p className={css.cardBody}>{t('installedPlaceholderBody')}</p>
-        </section>
+      )}
+
+      {pendingOverwrite && (
+        <div className={css.dialogBackdrop}>
+          <div className={css.dialog} role="dialog" aria-modal="true" aria-labelledby="confirm-overwrite-title">
+            <h3 id="confirm-overwrite-title" className={css.dialogTitle}>
+              {t('overwriteConfirmTitle')}: {pendingOverwrite.skill.name}
+            </h3>
+            <p className={css.dialogBody}>{pendingOverwrite.message || t('overwriteConfirmBody')}</p>
+            <div className={css.dialogActions}>
+              <button
+                type="button"
+                className={css.secondaryButton}
+                disabled={installingId !== null}
+                onClick={() => setPendingOverwrite(null)}
+              >
+                {t('cancelButton')}
+              </button>
+              <button
+                type="button"
+                className={css.primaryButton}
+                disabled={installingId !== null}
+                onClick={() => void performInstall(pendingOverwrite.skill, true)}
+              >
+                {installingId !== null ? t('installingButton') : t('confirmOverwriteButton')}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   )

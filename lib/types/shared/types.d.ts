@@ -23,3 +23,38 @@ export interface SearchResponse {
     skills: CatalogSkill[];
     count: number;
 }
+export interface ManagedSkillRecord {
+    catalogId: string;
+    localSkillName: string;
+    name: string;
+    description: string;
+    source: string;
+    installs: number;
+    url: string;
+    installedHash: string;
+    installedAt: string;
+    updatedAt: string;
+    frontmatterNormalized: boolean;
+}
+export interface ManagedSkillView extends ManagedSkillRecord {
+    existsOnDisk: boolean;
+    discoverableByDsh: boolean;
+}
+export interface InstalledSkillsResponse {
+    skills: ManagedSkillView[];
+    skillDir: string;
+}
+export interface InstallSkillRequest {
+    catalogId: string;
+    name?: string;
+    description?: string;
+    source?: string;
+    installs?: number;
+    url?: string;
+    overwrite?: boolean;
+}
+export interface InstallSkillResponse {
+    skill: ManagedSkillView;
+    overwritten: boolean;
+    frontmatterNormalized: boolean;
+}

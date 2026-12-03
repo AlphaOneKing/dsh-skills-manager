@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { CatalogSkill, SearchResponse, SourceAvailability } from './shared/types.ts'
 
 export const SKILLS_SH_ORIGIN = 'https://www.skills.sh'
@@ -7,6 +8,8 @@ const DEFAULT_TIMEOUT_MS = 12_000
 const DETAIL_CONCURRENCY = 4
 const DETAIL_CACHE_TTL_MS = 5 * 60 * 1000
 const DETAIL_CACHE_MAX_ENTRIES = 200
+const MAX_SNAPSHOT_FILES = 500
+const MAX_SNAPSHOT_TOTAL_BYTES = 20 * 1024 * 1024
 
 export type SkillsShErrorCode =
   | 'QUERY_TOO_SHORT'
@@ -27,6 +30,17 @@ export class SkillsShError extends Error {
   }
 }
 
+export interface SnapshotFile {
+  path: string
+  contents: string
+}
+
+export interface SkillSnapshot {
+  catalogId: string
+  files: SnapshotFile[]
+  hash: string
+}
+
 interface RawSearchSkill {
   id?: unknown
   source?: unknown
@@ -40,6 +54,11 @@ interface RawSearchPayload {
   skills?: unknown
   count?: unknown
   error?: unknown
+}
+
+interface RawDownloadPayload {
+  files?: unknown
+  hash?: unknown
 }
 
 interface DetailCacheEntry {
@@ -67,6 +86,18 @@ export function normalizeCatalogId(raw: string): string {
     throw new SkillsShError('INVALID_CATALOG_ID', `Invalid Skills.sh catalog ID: ${raw}`, 400)
   }
   return segments.join('/')
+}
+
+function computeSnapshotDigest(files: readonly SnapshotFile[]): string {
+  const hasher = createHash('sha256')
+  const sorted = [...files].sort((a, b) => a.path.localeCompare(b.path))
+  for (const file of sorted) {
+    hasher.update(file.path)
+    hasher.update('\0')
+    hasher.update(file.contents)
+    hasher.update('\0')
+  }
+  return hasher.digest('hex')
 }
 
 function decodeHtmlEntities(input: string): string {
@@ -227,6 +258,86 @@ export class SkillsShClient {
       skills: enriched,
       count: enriched.length,
     }
+  }
+
+  /** Download the complete Snapshot (files + upstream Content Hash) from Skills.sh exclusively. */
+  async fetchSnapshot(rawCatalogId: string): Promise<SkillSnapshot> {
+    const catalogId = normalizeCatalogId(rawCatalogId)
+    const encodedPath = catalogId.split('/').map(encodeURIComponent).join('/')
+    const downloadUrl = this.buildUrl(`/api/download/${encodedPath}`)
+
+    let response: Response
+    try {
+      response = await this.fetchImpl(downloadUrl, {
+        headers: { accept: 'application/json' },
+        signal: AbortSignal.timeout(this.timeoutMs),
+      })
+    } catch (error) {
+      throw new SkillsShError('NETWORK_ERROR', 'Failed to reach Skills.sh download API.', 502, { cause: error })
+    }
+
+    if (response.status === 404 || response.status === 410) {
+      throw new SkillsShError(
+        'SOURCE_UNAVAILABLE',
+        `Skill "${catalogId}" is no longer available on Skills.sh (HTTP ${response.status}).`,
+        404,
+      )
+    }
+    if (!response.ok) {
+      throw new SkillsShError('UPSTREAM_ERROR', `Skills.sh download returned HTTP ${response.status}.`, 502)
+    }
+
+    const contentType = response.headers.get('content-type') ?? ''
+    if (contentType && !contentType.toLowerCase().includes('json')) {
+      throw new SkillsShError(
+        'SOURCE_UNAVAILABLE',
+        `Skill "${catalogId}" does not provide a downloadable Skills.sh snapshot.`,
+        404,
+      )
+    }
+
+    let payload: RawDownloadPayload
+    try {
+      payload = (await response.json()) as RawDownloadPayload
+    } catch (error) {
+      throw new SkillsShError('SOURCE_UNAVAILABLE', `Skills.sh returned an unreadable snapshot for "${catalogId}".`, 404, {
+        cause: error,
+      })
+    }
+
+    if (!Array.isArray(payload.files) || payload.files.length === 0) {
+      throw new SkillsShError('SOURCE_UNAVAILABLE', `Skills.sh snapshot for "${catalogId}" contains no files.`, 404)
+    }
+    if (payload.files.length > MAX_SNAPSHOT_FILES) {
+      throw new SkillsShError('UPSTREAM_ERROR', `Snapshot exceeds maximum file count (${MAX_SNAPSHOT_FILES}).`, 502)
+    }
+
+    const files: SnapshotFile[] = []
+    let totalBytes = 0
+    for (const rawFile of payload.files) {
+      if (
+        typeof rawFile !== 'object' ||
+        rawFile === null ||
+        typeof (rawFile as { path?: unknown }).path !== 'string' ||
+        typeof (rawFile as { contents?: unknown }).contents !== 'string'
+      ) {
+        throw new SkillsShError('UPSTREAM_ERROR', 'Snapshot contains malformed file entry.', 502)
+      }
+      const path = (rawFile as { path: string }).path
+      const contents = (rawFile as { contents: string }).contents
+      totalBytes += Buffer.byteLength(contents, 'utf8')
+      if (totalBytes > MAX_SNAPSHOT_TOTAL_BYTES) {
+        throw new SkillsShError('UPSTREAM_ERROR', 'Snapshot exceeds maximum size limit.', 502)
+      }
+      files.push({ path, contents })
+    }
+
+    const hash =
+      typeof payload.hash === 'string' && payload.hash.trim().length > 0
+        ? payload.hash.trim()
+        : computeSnapshotDigest(files)
+
+    return { catalogId, files, hash }
   }
 
   private async fetchDetailMetadata(
