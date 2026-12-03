@@ -167,19 +167,19 @@
 
 .dangerButton {
   appearance: none;
-  border: 1px solid var(--dsw-alias-state-error-primary, rgba(220, 38, 38, 0.45));
+  border: 1px solid rgba(220, 38, 38, 0.45);
   border-radius: 8px;
   padding: 6px 12px;
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  background: var(--dsw-alias-state-error-secondary, rgba(220, 38, 38, 0.1));
+  background: rgba(220, 38, 38, 0.1);
   color: var(--dsw-alias-state-error-primary, #dc2626);
   white-space: nowrap;
 }
 
 .dangerButton:hover:not(:disabled) {
-  background: var(--dsw-alias-interactive-bg-hover-danger, rgba(220, 38, 38, 0.18));
+  background: rgba(220, 38, 38, 0.18);
 }
 
 .dangerButton:disabled {
@@ -300,8 +300,9 @@
   border-radius: 999px;
   font-size: 11px;
   font-weight: 500;
-  background: var(--dsw-alias-state-success-secondary, rgba(22, 163, 74, 0.14));
-  color: var(--dsw-alias-state-success-primary, #15803d);
+  background: rgba(22, 163, 74, 0.12);
+  border: 1px solid rgba(22, 163, 74, 0.28);
+  color: #15803d;
 }
 
 .badgeInfo {
@@ -311,7 +312,8 @@
   border-radius: 999px;
   font-size: 11px;
   font-weight: 500;
-  background: var(--dsw-alias-button-ghost-active-fill, rgba(37, 99, 235, 0.14));
+  background: rgba(37, 99, 235, 0.12);
+  border: 1px solid rgba(37, 99, 235, 0.28);
   color: var(--dsw-alias-brand-text, #2563eb);
 }
 
@@ -322,8 +324,9 @@
   border-radius: 999px;
   font-size: 11px;
   font-weight: 500;
-  background: var(--dsw-alias-state-warn-secondary, rgba(217, 119, 6, 0.14));
-  color: var(--dsw-alias-state-warn-label, #b45309);
+  background: rgba(217, 119, 6, 0.12);
+  border: 1px solid rgba(217, 119, 6, 0.3);
+  color: #b45309;
 }
 
 .badgeError {
@@ -333,8 +336,9 @@
   border-radius: 999px;
   font-size: 11px;
   font-weight: 500;
-  background: var(--dsw-alias-state-error-secondary, rgba(220, 38, 38, 0.12));
-  color: var(--dsw-alias-state-error-primary, #dc2626);
+  background: rgba(220, 38, 38, 0.1);
+  border: 1px solid rgba(220, 38, 38, 0.3);
+  color: #dc2626;
 }
 
 .badgeNeutral {
@@ -371,18 +375,19 @@
 .bannerSuccess {
   padding: 10px 12px;
   border-radius: 8px;
-  background: var(--dsw-alias-state-success-secondary, rgba(22, 163, 74, 0.12));
-  border: 1px solid var(--dsw-alias-state-success-primary, rgba(22, 163, 74, 0.35));
-  color: var(--dsw-alias-state-success-primary, #15803d);
+  background: rgba(22, 163, 74, 0.12);
+  border: 1px solid rgba(22, 163, 74, 0.35);
+  color: #15803d;
   font-size: 13px;
+  font-weight: 500;
 }
 
 .hintBox {
   padding: 10px 12px;
   border-radius: 8px;
-  background: var(--dsw-alias-state-warn-secondary, rgba(217, 119, 6, 0.12));
-  border: 1px solid var(--dsw-alias-state-warn-primary, rgba(217, 119, 6, 0.35));
-  color: var(--dsw-alias-state-warn-label, #b45309);
+  background: rgba(217, 119, 6, 0.12);
+  border: 1px solid rgba(217, 119, 6, 0.35);
+  color: #b45309;
   font-size: 13px;
 }
 
@@ -393,9 +398,9 @@
   gap: 12px;
   padding: 12px 14px;
   border-radius: 8px;
-  background: var(--dsw-alias-state-error-secondary, rgba(220, 38, 38, 0.1));
-  border: 1px solid var(--dsw-alias-state-error-primary, rgba(220, 38, 38, 0.4));
-  color: var(--dsw-alias-state-error-primary, #dc2626);
+  background: rgba(220, 38, 38, 0.1);
+  border: 1px solid rgba(220, 38, 38, 0.38);
+  color: #dc2626;
   font-size: 13px;
 }
 
